@@ -1,0 +1,8 @@
+# Cargo configuration for the workspace
+
+# To enable sccache locally, set: export RUSTC_WRAPPER=sccache
+# In CI, this is set per-job via the sccache-action step.
+
+[target.wasm32-unknown-unknown]
+# Enable bulk memory operations for WASM (required for memory.copy)
+rustflags = ["-C", "target-feature=+bulk-memory"]
