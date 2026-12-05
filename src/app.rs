@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-use leptos::ev::{MouseEvent, SubmitEvent};
+use leptos::ev::{self, MouseEvent, SubmitEvent};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -524,8 +524,13 @@ impl Store {
         );
     }
 
+    /// Marks everything in the current view read, after confirmation.
+    /// "Read later" has no such action.
     fn mark_all_read(self) {
         let view = self.view.get_untracked();
+        if view == View::Starred {
+            return;
+        }
         let confirmed = window()
             .confirm_with_message(&format!("Mark all of “{}” as read?", self.view_title(view)))
             .unwrap_or(false);
@@ -641,6 +646,15 @@ fn Reader(session: Session, signed_in: RwSignal<Option<Session>>) -> impl IntoVi
     provide_context(Icons::new(store.client));
 
     store.load_sidebar();
+    // Shift+A marks the displayed list read, as in Feedly.
+    let shortcut = window_event_listener(ev::keydown, move |ev| {
+        let plain_shift = ev.shift_key() && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key();
+        if plain_shift && !ev.repeat() && ev.key().eq_ignore_ascii_case("a") {
+            ev.prevent_default();
+            store.mark_all_read();
+        }
+    });
+    on_cleanup(move || shortcut.remove());
     Effect::new(move |_| {
         store.view.track();
         store.unread_only.track();
@@ -707,7 +721,7 @@ fn TopBar() -> impl IntoView {
                 </div>
                 <button
                     class="icon-btn"
-                    title="Mark all as read"
+                    title="Mark all as read (Shift+A)"
                     aria-label="Mark all as read"
                     on:click=move |_| store.mark_all_read()
                 >
