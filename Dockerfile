@@ -8,7 +8,7 @@ FROM --platform=$BUILDPLATFORM rust:1.100.1-slim AS build
 ARG TRUNK_VERSION=0.22.2
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && apt-get install -y --no-install-recommends curl ca-certificates brotli \
     && rm -rf /var/lib/apt/lists/*
 
 RUN case "$(uname -m)" in \
@@ -31,23 +31,21 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs \
 
 COPY . .
 RUN trunk build --release --locked \
-    && cp docker/Caddyfile dist-Caddyfile \
+    # Precompress text assets; the server picks the variant the browser accepts.
+    && find dist -type f \( -name '*.html' -o -name '*.js' -o -name '*.wasm' -o -name '*.css' \
+         -o -name '*.svg' -o -name '*.webmanifest' \) \
+         -exec gzip -9 -k {} \; -exec brotli -q 11 -k {} \; \
     # Readable by the unprivileged runtime user whatever the host umask was.
-    && chmod -R a+rX dist && chmod 0644 dist-Caddyfile
+    && chmod -R a+rX dist && chmod 0644 docker/sws.toml
 
-# ---- Runtime: Caddy serving dist/ and proxying /v1 -------------------------
-FROM caddy:2.11.9-alpine
+# ---- Runtime: static-web-server (scratch image, static files only) ---------
+FROM ghcr.io/static-web-server/static-web-server:2.44.3
 
-ENV PORT=8080 \
-    XDG_CONFIG_HOME=/tmp/caddy-config \
-    XDG_DATA_HOME=/tmp/caddy-data
-
-COPY --from=build /app/dist-Caddyfile /etc/caddy/Caddyfile
+COPY --from=build /app/docker/sws.toml /etc/sws.toml
 COPY --from=build /app/dist /srv
 
 USER 65534:65534
 EXPOSE 8080
 
-HEALTHCHECK --interval=30s --timeout=3s CMD ["wget", "-qO-", "http://127.0.0.1:8080/healthz"]
-
-CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+# No shell in this image for a HEALTHCHECK: probe GET /health from outside.
+CMD ["--config-file", "/etc/sws.toml"]

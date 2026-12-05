@@ -1,0 +1,36 @@
+# static-web-server configuration for the runtime image.
+# Static files only: the Miniflux API (/v1/*) is routed by your reverse proxy.
+
+[general]
+host = "::"
+port = 8080
+root = "/srv"
+log-level = "warn"
+health = true
+ignore-hidden-files = true
+# Files are compressed at build time (.br/.gz next to each one).
+compression = false
+compression-static = true
+# Set explicitly below instead.
+cache-control-headers = false
+
+[advanced]
+
+[[advanced.headers]]
+source = "**"
+[advanced.headers.headers]
+Cache-Control = "no-cache"
+X-Content-Type-Options = "nosniff"
+Referrer-Policy = "no-referrer"
+X-Frame-Options = "DENY"
+
+# Trunk content-hashes these file names, so they never change.
+[[advanced.headers]]
+source = "**/*-????????????????.{js,css}"
+[advanced.headers.headers]
+Cache-Control = "public, max-age=31536000, immutable"
+
+[[advanced.headers]]
+source = "**/*-????????????????_bg.wasm"
+[advanced.headers.headers]
+Cache-Control = "public, max-age=31536000, immutable"

@@ -1,8 +1,8 @@
 //! Minimal Miniflux v1 API client.
 //!
-//! Requests go to the same origin (`/v1/...`): in production the container's
-//! Caddy reverse-proxies them to `MINIFLUX_URL`, and in development `trunk
-//! serve` does the same (see the `serve` recipe in the Justfile).
+//! Requests go to the same origin (`/v1/...`): in production the app is served
+//! from a subpath of the Miniflux domain, and in development `trunk serve`
+//! proxies them (see the `serve` recipe in the Justfile).
 
 use std::collections::HashMap;
 use std::fmt;

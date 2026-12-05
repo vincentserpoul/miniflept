@@ -14,67 +14,63 @@ title-only reader: click a title and the article opens in a new tab.
 
 ## Run it
 
-```sh
-docker run -d -p 8080:8080 \
-  -e MINIFLUX_URL=https://miniflux.example.com \
-  ghcr.io/vincentserpoul/miniflept:latest
+miniflept is static files only. The browser calls the Miniflux API at
+`/v1/*` on the **same origin**, so serve it from the Miniflux domain, under a
+subpath, with your reverse proxy routing everything else to Miniflux. No CORS
+setup is needed. All paths are relative, so any subpath works; keep the
+trailing slash.
+
+### Container
+
+`ghcr.io/vincentserpoul/miniflept` is [static-web-server](https://static-web-server.net)
+on a `scratch` base (about 9 MB), listening on port 8080 as an unprivileged
+user. Files are precompressed (brotli, gzip). `GET /health` answers `200` for
+probes (the image has no shell for a Docker `HEALTHCHECK`).
+
+```yaml
+# compose.yaml, next to Miniflux
+services:
+  miniflept:
+    image: ghcr.io/vincentserpoul/miniflept:latest
+    restart: unless-stopped
 ```
-
-Open <http://localhost:8080> and sign in with a Miniflux **API token**
-(Miniflux → Settings → API Keys) or your username and password. The
-credentials stay in the browser's `localStorage`.
-
-| Variable       | Default | Description                                                         |
-| -------------- | ------- | ------------------------------------------------------------------- |
-| `MINIFLUX_URL` | —       | Miniflux base URL: scheme, host and port only, with no path         |
-| `PORT`         | `8080`  | Port Caddy listens on                                               |
-
-The image is Caddy serving the static app. It also reverse-proxies `/v1/*` to
-`MINIFLUX_URL`, so the browser only talks to one origin and Miniflux needs no
-CORS setup. Serve it over HTTPS (behind your usual reverse proxy) so it can
-be installed as an app.
-
-### Without a container, next to Miniflux
-
-The build is plain static files with relative paths, so it can be served
-from a subpath of the Miniflux domain itself. The browser then calls
-Miniflux's `/v1/*` on the same origin: no proxy, no CORS. Each release has
-the files attached as `miniflept-web.tar.gz`, or build them with
-`just web-build` (output in `dist/`).
 
 ```caddyfile
 miniflux.example.com {
-	encode zstd gzip
-
-	# miniflept at /reader/ (the trailing slash matters: paths are relative)
 	redir /reader /reader/ 308
 	handle_path /reader/* {
-		root * /srv/miniflept
-		header {
-			X-Content-Type-Options nosniff
-			Referrer-Policy no-referrer
-			X-Frame-Options DENY
-		}
-		@hashed {
-			path_regexp \-[0-9a-f]{16}(_bg)?\.(js|wasm|css)$
-			file
-		}
-		handle @hashed {
-			header Cache-Control "public, max-age=31536000, immutable"
-			file_server
-		}
-		handle {
-			header Cache-Control "no-cache"
-			file_server
-		}
+		reverse_proxy miniflept:8080
 	}
-
 	# Everything else is Miniflux, UI and API.
 	handle {
 		reverse_proxy miniflux:8080
 	}
 }
 ```
+
+### Plain files
+
+Each release also has the files attached as `miniflept-web.tar.gz` (or build
+them with `just web-build`, output in `dist/`). Let the proxy serve them:
+
+```caddyfile
+miniflux.example.com {
+	encode zstd gzip
+	redir /reader /reader/ 308
+	handle_path /reader/* {
+		root * /srv/miniflept
+		file_server
+	}
+	handle {
+		reverse_proxy miniflux:8080
+	}
+}
+```
+
+Then open `https://miniflux.example.com/reader/` and sign in with a Miniflux
+**API token** (Miniflux → Settings → API Keys) or your username and password.
+The credentials stay in the browser's `localStorage`. Over HTTPS, the app
+can be installed (PWA).
 
 ## Develop
 
@@ -87,7 +83,7 @@ just setup                                   # install git hooks
 just serve https://miniflux.example.com      # dev server on :8080, proxies /v1
 just dev                                     # check + clippy + tests
 just ci                                      # everything CI runs
-just docker-build && just docker-run https://miniflux.example.com
+just docker-build && just docker-run     # static files only, on :8080
 ```
 
 ## Release

@@ -42,9 +42,9 @@ deploy DEST: web-build
 docker-build TAG="miniflept:dev":
     docker build -t {{ TAG }} .
 
-# Run the container locally against a Miniflux (e.g. just docker-run https://miniflux.example.com)
-docker-run MINIFLUX_URL TAG="miniflept:dev":
-    docker run --rm -p 8080:8080 -e MINIFLUX_URL={{ MINIFLUX_URL }} {{ TAG }}
+# Run the container locally (static files only: /v1 needs a proxy, see README)
+docker-run TAG="miniflept:dev":
+    docker run --rm -p 8080:8080 {{ TAG }}
 
 # Run clippy and auto-fix where possible
 clippy-fix:

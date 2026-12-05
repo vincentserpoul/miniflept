@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-miniflept is a lean, Feedly-style, title-only Miniflux frontend: a Leptos (CSR) app compiled to WASM by Trunk, shipped as a PWA in a Caddy container on ghcr.io. Clicking a title opens the article in a new tab and marks it read; scrolling past entries marks them read. There is no in-app article reader, by design.
+miniflept is a lean, Feedly-style, title-only Miniflux frontend: a Leptos (CSR) app compiled to WASM by Trunk, shipped as a PWA: static files in a static-web-server `scratch` image on ghcr.io, served from a subpath of the Miniflux domain behind the user's own reverse proxy. Clicking a title opens the article in a new tab and marks it read; scrolling past entries marks them read. There is no in-app article reader, by design.
 
 ## Layout
 
@@ -16,7 +16,7 @@ Single crate at the repo root (also the workspace root, so `[workspace.lints]` a
 - `src/storage.rs`: `localStorage` session and theme
 - `src/time.rs`: integer-only RFC 3339 parsing and relative age (floats are denied by lints)
 - `index.html`, `styles/main.css`, `public/` (manifest, `sw.js`, icons): Trunk inputs
-- `docker/Caddyfile`, `Dockerfile`: runtime image. Caddy proxies `/v1/*` to `$MINIFLUX_URL`
+- `docker/sws.toml`, `Dockerfile`: runtime image, static-web-server serving precompressed `dist/` (no proxying: `/v1/*` reaches Miniflux through the user's proxy)
 
 ## Commands
 
