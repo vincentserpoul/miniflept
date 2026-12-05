@@ -16,6 +16,6 @@ fn register_service_worker() {
     if let Some(window) = web_sys::window() {
         // The promise is fire-and-forget: without a service worker the app
         // still works, it just is not installable.
-        let _ = window.navigator().service_worker().register("/sw.js");
+        let _ = window.navigator().service_worker().register("sw.js");
     }
 }

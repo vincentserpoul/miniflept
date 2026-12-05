@@ -34,6 +34,10 @@ serve MINIFLUX_URL:
 web-build:
     trunk build --release
 
+# Build and copy the static app to DEST (rsync target, e.g. host:/srv/miniflept)
+deploy DEST: web-build
+    rsync -rlt --chmod=a+rX --delete dist/ {{DEST}}/
+
 # Build the container image locally
 docker-build TAG="miniflept:dev":
     docker build -t {{ TAG }} .

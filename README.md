@@ -34,6 +34,48 @@ The image is Caddy serving the static app. It also reverse-proxies `/v1/*` to
 CORS setup. Serve it over HTTPS (behind your usual reverse proxy) so it can
 be installed as an app.
 
+### Without a container, next to Miniflux
+
+The build is plain static files with relative paths, so it can be served
+from a subpath of the Miniflux domain itself. The browser then calls
+Miniflux's `/v1/*` on the same origin: no proxy, no CORS. Each release has
+the files attached as `miniflept-web.tar.gz`, or build them with
+`just web-build` (output in `dist/`).
+
+```caddyfile
+miniflux.example.com {
+	encode zstd gzip
+
+	# miniflept at /reader/ (the trailing slash matters: paths are relative)
+	redir /reader /reader/ 308
+	handle_path /reader/* {
+		root * /srv/miniflept
+		header {
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			X-Frame-Options DENY
+		}
+		@hashed {
+			path_regexp \-[0-9a-f]{16}(_bg)?\.(js|wasm|css)$
+			file
+		}
+		handle @hashed {
+			header Cache-Control "public, max-age=31536000, immutable"
+			file_server
+		}
+		handle {
+			header Cache-Control "no-cache"
+			file_server
+		}
+	}
+
+	# Everything else is Miniflux, UI and API.
+	handle {
+		reverse_proxy miniflux:8080
+	}
+}
+```
+
 ## Develop
 
 Requirements: [rustup](https://rustup.rs) (the toolchain is pinned in
@@ -57,4 +99,4 @@ git push origin main v0.2.0
 
 The tag triggers `.github/workflows/release.yml`, which publishes a multi-arch
 (amd64/arm64) image to `ghcr.io/vincentserpoul/miniflept` with tags `0.2.0`,
-`0.2` and `latest`.
+`0.2` and `latest`, and attaches the static build as `miniflept-web.tar.gz`.

@@ -27,6 +27,7 @@ just clippy / just clippy-wasm            # lints (native incl. tests / wasm32)
 just test                                 # nextest
 just ci                                   # full suite
 just web-build                            # trunk build --release → dist/
+just deploy host:/srv/miniflept           # web-build + rsync dist/
 just docker-build                         # local image
 ```
 
@@ -35,4 +36,5 @@ just docker-build                         # local image
 - Lints are strict (copied from youtun4): no `unwrap`/`expect`/`panic`/indexing/float arithmetic/`as` truncation in non-test code. Tests may use `unwrap`.
 - Keep it lean: check `trunk build --release` WASM size before adding dependencies. The release profile is tuned for size (`opt-level = "z"`, fat LTO).
 - Rust version is pinned only in `rust-toolchain.toml`. The Dockerfile base image tag should match it.
+- Asset paths are relative (Trunk `public_url = "./"`, `sw.js`, manifest, `<img src>`) so the build works under a subpath. Only the API is absolute (`/v1/*`, at the origin root).
 - `wasm-opt` needs the feature flags listed in `index.html` (`data-wasm-opt-params`).

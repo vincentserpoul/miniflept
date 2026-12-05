@@ -110,7 +110,7 @@ fn Login(signed_in: RwSignal<Option<Session>>) -> impl IntoView {
     view! {
         <div class="login">
             <form class="login-card" on:submit=submit>
-                <img class="login-logo" src="/icons/icon.svg" alt="" width="56" height="56" />
+                <img class="login-logo" src="icons/icon.svg" alt="" width="56" height="56" />
                 <h1>"miniflept"</h1>
                 <p class="muted">"Sign in to your Miniflux server"</p>
                 <div class="seg wide" role="tablist">
@@ -748,7 +748,7 @@ fn Sidebar() -> impl IntoView {
     view! {
         <nav class="sidebar" aria-label="Feeds">
             <div class="brand">
-                <img src="/icons/icon.svg" alt="" width="24" height="24" />
+                <img src="icons/icon.svg" alt="" width="24" height="24" />
                 <span>"miniflept"</span>
             </div>
             <div class="nav-scroll">

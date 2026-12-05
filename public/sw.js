@@ -1,7 +1,9 @@
 // miniflept service worker: makes the app installable and lets the shell
 // start offline. API calls (/v1/*) always go to the network.
-const CACHE = "miniflept-v1";
-const SHELL = ["/", "/manifest.webmanifest", "/icons/icon.svg"];
+// Paths are relative to this script, so the app can live under a subpath.
+const CACHE = "miniflept-v2";
+const ROOT = new URL("./", self.location).href;
+const SHELL = [ROOT, "manifest.webmanifest", "icons/icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
@@ -31,11 +33,11 @@ self.addEventListener("fetch", (event) => {
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();
-            caches.open(CACHE).then((cache) => cache.put("/", copy));
+            caches.open(CACHE).then((cache) => cache.put(ROOT, copy));
           }
           return response;
         })
-        .catch(() => caches.match("/")),
+        .catch(() => caches.match(ROOT)),
     );
     return;
   }
