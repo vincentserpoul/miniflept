@@ -9,7 +9,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
-use crate::api::{ApiError, Auth, Category, Client, Entry, Feed, View};
+use crate::api::{ApiError, Auth, Category, Client, Entry, EntryPage, Feed, Status, View};
 use crate::storage::{self, Session, Theme};
 use crate::time;
 
@@ -55,8 +55,8 @@ pub fn App() -> impl IntoView {
     let session = RwSignal::new(storage::load_session());
 
     move || match session.get() {
-        Some(s) => view! { <Reader session=s on_logout=session /> }.into_any(),
-        None => view! { <Login session /> }.into_any(),
+        Some(s) => view! { <Reader session=s signed_in=session /> }.into_any(),
+        None => view! { <Login signed_in=session /> }.into_any(),
     }
 }
 
@@ -65,7 +65,7 @@ pub fn App() -> impl IntoView {
 // -----------------------------------------------------------------------------
 
 #[component]
-fn Login(session: RwSignal<Option<Session>>) -> impl IntoView {
+fn Login(signed_in: RwSignal<Option<Session>>) -> impl IntoView {
     let use_token = RwSignal::new(true);
     let token = RwSignal::new(String::new());
     let user = RwSignal::new(String::new());
@@ -78,7 +78,7 @@ fn Login(session: RwSignal<Option<Session>>) -> impl IntoView {
         let auth = if use_token.get_untracked() {
             Auth::Token(token.get_untracked().trim().to_owned())
         } else if let Some(auth) =
-            storage::basic_auth(user.get_untracked().trim(), &password.get_untracked())
+            Auth::basic(user.get_untracked().trim(), &password.get_untracked())
         {
             auth
         } else {
@@ -97,7 +97,7 @@ fn Login(session: RwSignal<Option<Session>>) -> impl IntoView {
                         user_id: me.id,
                     };
                     storage::save_session(&s);
-                    session.set(Some(s));
+                    signed_in.set(Some(s));
                 }
                 Err(e) => {
                     error.set(Some(e.to_string()));
@@ -200,13 +200,100 @@ impl Row {
     }
 }
 
+/// Server-side offset of the next page: the loaded rows the server still
+/// lists for `view`. Rows read while listing unread, or unstarred in "Read
+/// later", have left the server's list; counting them would skip entries.
+fn next_offset(
+    rows: &[Row],
+    view: View,
+    unread_only: bool,
+    unread: &HashSet<i64>,
+    starred: &HashSet<i64>,
+) -> usize {
+    rows.iter()
+        .filter(|r| match view {
+            View::Starred => starred.contains(&r.id),
+            View::All | View::Category(_) | View::Feed(_) => !unread_only || unread.contains(&r.id),
+        })
+        .count()
+}
+
+/// Adds `ids` to `set`, or removes them from it.
+fn set_members(set: &mut HashSet<i64>, ids: &[i64], member: bool) {
+    for id in ids {
+        if member {
+            set.insert(*id);
+        } else {
+            set.remove(id);
+        }
+    }
+}
+
+/// Runs an API call in the background, handing its result to `done` and its
+/// error to `fail`. Nothing runs once `client`'s owner is gone.
+fn spawn_api<T: 'static>(
+    client: StoredValue<Client>,
+    call: impl AsyncFnOnce(Client) -> Result<T, ApiError> + 'static,
+    done: impl FnOnce(T) + 'static,
+    fail: impl FnOnce(ApiError) + 'static,
+) {
+    let Some(client) = client.try_get_value() else {
+        return;
+    };
+    spawn_local(async move {
+        match call(client).await {
+            Ok(value) => done(value),
+            Err(e) => fail(e),
+        }
+    });
+}
+
+/// Feed icons as `data:` URLs, each fetched once and shared by every view.
+#[derive(Clone, Copy)]
+struct Icons {
+    client: StoredValue<Client>,
+    loaded: RwSignal<HashMap<i64, String>>,
+    requested: StoredValue<HashSet<i64>>,
+}
+
+impl Icons {
+    fn new(client: StoredValue<Client>) -> Self {
+        Self {
+            client,
+            loaded: RwSignal::new(HashMap::new()),
+            requested: StoredValue::new(HashSet::new()),
+        }
+    }
+
+    /// Fetches an icon unless already requested; `src` returns it once loaded.
+    fn request(self, id: i64) {
+        if self.requested.try_update_value(|r| r.insert(id)) == Some(true) {
+            spawn_api(
+                self.client,
+                async move |c| c.icon(id).await,
+                move |src| {
+                    self.loaded.update(|m| {
+                        m.insert(id, src);
+                    });
+                },
+                // A missing icon just shows the feed's initial.
+                drop,
+            );
+        }
+    }
+
+    fn src(self, id: i64) -> Option<String> {
+        self.loaded.with(|m| m.get(&id).cloned())
+    }
+}
+
 /// Everything the reader screen shares, `Copy` so closures can capture it.
 /// All of it is created by `<Reader>`, so it lives exactly as long as it.
 #[derive(Clone, Copy)]
 struct Store {
     client: StoredValue<Client>,
     user_id: i64,
-    session: RwSignal<Option<Session>>,
+    signed_in: RwSignal<Option<Session>>,
     categories: RwSignal<Vec<Category>>,
     feeds: RwSignal<Vec<Feed>>,
     unreads: RwSignal<HashMap<i64, i64>>,
@@ -220,13 +307,10 @@ struct Store {
     /// Entries the user explicitly marked unread: scrolling past them must not
     /// mark them read again.
     keep_unread: StoredValue<HashSet<i64>>,
-    total: RwSignal<i64>,
+    has_more: RwSignal<bool>,
     loading: RwSignal<bool>,
     error: RwSignal<Option<String>>,
     sidebar_open: RwSignal<bool>,
-    /// Icon id → `data:` URL, filled as icons arrive.
-    icons: RwSignal<HashMap<i64, String>>,
-    icons_requested: StoredValue<HashSet<i64>>,
     /// Bumped whenever the list is reset so late pages of an old view are dropped.
     generation: StoredValue<u64>,
     scroll_pending: StoredValue<bool>,
@@ -235,11 +319,11 @@ struct Store {
 }
 
 impl Store {
-    fn new(session: Session, on_logout: RwSignal<Option<Session>>) -> Self {
+    fn new(session: Session, signed_in: RwSignal<Option<Session>>) -> Self {
         Self {
             client: StoredValue::new(Client::new(session.auth)),
             user_id: session.user_id,
-            session: on_logout,
+            signed_in,
             categories: RwSignal::new(Vec::new()),
             feeds: RwSignal::new(Vec::new()),
             unreads: RwSignal::new(HashMap::new()),
@@ -249,12 +333,10 @@ impl Store {
             unread: RwSignal::new(HashSet::new()),
             starred: RwSignal::new(HashSet::new()),
             keep_unread: StoredValue::new(HashSet::new()),
-            total: RwSignal::new(0),
+            has_more: RwSignal::new(false),
             loading: RwSignal::new(false),
             error: RwSignal::new(None),
             sidebar_open: RwSignal::new(false),
-            icons: RwSignal::new(HashMap::new()),
-            icons_requested: StoredValue::new(HashSet::new()),
             generation: StoredValue::new(0),
             scroll_pending: StoredValue::new(false),
             list: NodeRef::new(),
@@ -262,11 +344,17 @@ impl Store {
         }
     }
 
-    fn client(self) -> Client {
-        self.client.get_value()
+    /// Runs an API call in the background; errors are shown or sign out.
+    fn api<T: 'static>(
+        self,
+        call: impl AsyncFnOnce(Client) -> Result<T, ApiError> + 'static,
+        done: impl FnOnce(T) + 'static,
+    ) {
+        spawn_api(self.client, call, done, move |e| self.fail(&e));
     }
 
     fn fail(self, e: &ApiError) {
+        self.loading.set(false);
         if *e == ApiError::Unauthorized {
             self.logout();
         } else {
@@ -276,41 +364,29 @@ impl Store {
 
     fn logout(self) {
         storage::clear_session();
-        self.session.set(None);
+        self.signed_in.set(None);
     }
 
     fn load_sidebar(self) {
-        spawn_local(async move {
-            let client = self.client();
-            let result = async {
-                let categories = client.categories().await?;
-                let feeds = client.feeds().await?;
-                let counters = client.counters().await?;
-                Ok::<_, ApiError>((categories, feeds, counters))
-            }
-            .await;
-            match result {
-                Ok((mut categories, mut feeds, counters)) => {
-                    categories.sort_by_key(|c| c.title.to_lowercase());
-                    feeds.sort_by_key(|f| f.title.to_lowercase());
-                    self.categories.try_set(categories);
-                    self.feeds.try_set(feeds);
-                    self.unreads.try_set(counters.unreads);
-                }
-                Err(e) => self.fail(&e),
-            }
-        });
+        self.api(
+            async |c| Ok((c.categories().await?, c.feeds().await?, c.counters().await?)),
+            move |(mut categories, mut feeds, counters)| {
+                categories.sort_by_key(|c| c.title.to_lowercase());
+                feeds.sort_by_key(|f| f.title.to_lowercase());
+                self.categories.set(categories);
+                self.feeds.set(feeds);
+                self.unreads.set(counters.unreads);
+            },
+        );
     }
 
     fn refresh_counters(self) {
-        spawn_local(async move {
-            match self.client().counters().await {
-                Ok(c) => {
-                    self.unreads.try_set(c.unreads);
-                }
-                Err(e) => self.fail(&e),
-            }
-        });
+        self.api(
+            async |c| c.counters().await,
+            move |c| {
+                self.unreads.set(c.unreads);
+            },
+        );
     }
 
     /// Clears the list and loads the first page of the current view.
@@ -320,7 +396,7 @@ impl Store {
         self.unread.set(HashSet::new());
         self.starred.set(HashSet::new());
         self.keep_unread.set_value(HashSet::new());
-        self.total.set(0);
+        self.has_more.set(false);
         self.loading.set(false);
         self.error.set(None);
         if let Some(list) = self.list.get_untracked() {
@@ -330,11 +406,18 @@ impl Store {
     }
 
     fn load_more(self) {
-        let loaded = self.rows.with_untracked(Vec::len);
-        let more = i64::try_from(loaded).is_ok_and(|n| n < self.total.get_untracked());
-        if more && !self.loading.get_untracked() {
-            self.load_page(loaded);
+        if !self.has_more.get_untracked() || self.loading.get_untracked() {
+            return;
         }
+        let view = self.view.get_untracked();
+        let unread_only = self.unread_only.get_untracked();
+        let offset = self.rows.with_untracked(|rows| {
+            self.unread.with_untracked(|unread| {
+                self.starred
+                    .with_untracked(|starred| next_offset(rows, view, unread_only, unread, starred))
+            })
+        });
+        self.load_page(offset);
     }
 
     fn load_page(self, offset: usize) {
@@ -342,38 +425,45 @@ impl Store {
         let view = self.view.get_untracked();
         let unread_only = self.unread_only.get_untracked();
         self.loading.set(true);
-        spawn_local(async move {
-            let result = self.client().entries(view, unread_only, offset).await;
-            // Dropped if the view changed meanwhile or the reader is gone.
-            if self.generation.try_get_value() != Some(generation) {
-                return;
-            }
-            self.loading.set(false);
-            match result {
-                Ok(page) => {
-                    self.total.set(page.total);
-                    let seen: HashSet<i64> = self
-                        .rows
-                        .with_untracked(|rows| rows.iter().map(|r| r.id).collect());
-                    let fresh: Vec<Entry> = page
-                        .entries
-                        .into_iter()
-                        .filter(|e| !seen.contains(&e.id))
-                        .collect();
-                    self.unread.update(|u| {
-                        u.extend(fresh.iter().filter(|e| e.status == "unread").map(|e| e.id));
-                    });
-                    self.starred.update(|s| {
-                        s.extend(fresh.iter().filter(|e| e.starred).map(|e| e.id));
-                    });
-                    self.rows
-                        .update(|rows| rows.extend(fresh.into_iter().map(Row::new)));
-                    // A short first page may not fill the screen: check again.
-                    request_animation_frame(move || self.check_scroll());
+        self.api(
+            async move |c| c.entries(view, unread_only, offset).await,
+            move |page| {
+                // Dropped if the view changed meanwhile or the reader is gone.
+                if self.generation.try_get_value() == Some(generation) {
+                    self.add_page(offset, page);
                 }
-                Err(e) => self.fail(&e),
-            }
+            },
+        );
+    }
+
+    fn add_page(self, offset: usize, page: EntryPage) {
+        self.loading.set(false);
+        let end = offset.saturating_add(page.entries.len());
+        self.has_more
+            .set(usize::try_from(page.total).is_ok_and(|total| end < total));
+        let seen: HashSet<i64> = self
+            .rows
+            .with_untracked(|rows| rows.iter().map(|r| r.id).collect());
+        let fresh: Vec<Entry> = page
+            .entries
+            .into_iter()
+            .filter(|e| !seen.contains(&e.id))
+            .collect();
+        self.unread.update(|u| {
+            u.extend(
+                fresh
+                    .iter()
+                    .filter(|e| e.status == Status::Unread)
+                    .map(|e| e.id),
+            );
         });
+        self.starred.update(|s| {
+            s.extend(fresh.iter().filter(|e| e.starred).map(|e| e.id));
+        });
+        self.rows
+            .update(|rows| rows.extend(fresh.into_iter().map(Row::new)));
+        // A short first page may not fill the screen: check again.
+        request_animation_frame(move || self.check_scroll());
     }
 
     /// Marks entries read or unread, optimistically.
@@ -387,57 +477,51 @@ impl Store {
         if changed.is_empty() {
             return;
         }
-        let feed_of: HashMap<i64, i64> = self
-            .rows
-            .with_untracked(|rows| rows.iter().map(|r| (r.id, r.feed_id)).collect());
+        self.apply_read(&changed, read);
+        self.api(
+            async move |c| {
+                c.set_read(&changed, read)
+                    .await
+                    .inspect_err(|_| self.apply_read(&changed, !read))
+            },
+            drop,
+        );
+    }
+
+    /// Updates the local read state and unread counts of `ids`.
+    fn apply_read(self, ids: &[i64], read: bool) {
+        let Some(feed_of) = self.rows.try_with_untracked(|rows| {
+            rows.iter()
+                .map(|r| (r.id, r.feed_id))
+                .collect::<HashMap<i64, i64>>()
+        }) else {
+            return;
+        };
         let delta = if read { -1 } else { 1 };
         self.unreads.update(|u| {
-            for feed_id in changed.iter().filter_map(|id| feed_of.get(id)) {
+            for feed_id in ids.iter().filter_map(|id| feed_of.get(id)) {
                 let count = u.entry(*feed_id).or_default();
                 *count = (*count + delta).max(0);
             }
         });
-        self.unread.update(|u| {
-            for id in &changed {
-                if read {
-                    u.remove(id);
-                } else {
-                    u.insert(*id);
-                }
-            }
-        });
-        self.keep_unread.update_value(|k| {
-            for id in &changed {
-                if read {
-                    k.remove(id);
-                } else {
-                    k.insert(*id);
-                }
-            }
-        });
-        spawn_local(async move {
-            if let Err(e) = self.client().set_read(&changed, read).await {
-                self.fail(&e);
-                self.refresh_counters();
-            }
-        });
+        self.unread.update(|u| set_members(u, ids, !read));
+        self.keep_unread
+            .update_value(|k| set_members(k, ids, !read));
     }
 
     fn toggle_star(self, id: i64) {
         let flip = move || {
-            self.starred.try_update(|s| {
+            self.starred.update(|s| {
                 if !s.remove(&id) {
                     s.insert(id);
                 }
             });
         };
         flip();
-        spawn_local(async move {
-            if let Err(e) = self.client().toggle_bookmark(id).await {
-                flip();
-                self.fail(&e);
-            }
-        });
+        self.api(
+            async move |c| c.toggle_bookmark(id).await.inspect_err(|_| flip()),
+            drop,
+        );
     }
 
     fn mark_all_read(self) {
@@ -448,15 +532,13 @@ impl Store {
         if !confirmed {
             return;
         }
-        spawn_local(async move {
-            match self.client().mark_all_read(view, self.user_id).await {
-                Ok(()) => {
-                    self.unread.try_set(HashSet::new());
-                    self.refresh_counters();
-                }
-                Err(e) => self.fail(&e),
-            }
-        });
+        self.api(
+            async move |c| c.mark_all_read(view, self.user_id).await,
+            move |()| {
+                self.unread.set(HashSet::new());
+                self.refresh_counters();
+            },
+        );
     }
 
     /// Debounced scroll handler.
@@ -477,8 +559,9 @@ impl Store {
 
     /// Marks rows scrolled above the list as read and loads the next page when
     /// the sentinel (placed a bit before the end, see CSS) becomes visible.
+    /// Called from timers too, so it bails out if the reader is gone.
     fn check_scroll(self) {
-        let Some(list) = self.list.get_untracked() else {
+        let Some(list) = self.list.try_get_untracked().flatten() else {
             return;
         };
         let bounds = list.get_bounding_client_rect();
@@ -499,21 +582,6 @@ impl Store {
         {
             self.load_more();
         }
-    }
-
-    /// Fetches an icon once; it appears in `icons` when it arrives.
-    fn request_icon(self, icon_id: i64) {
-        let first = self.icons_requested.try_update_value(|r| r.insert(icon_id));
-        if first != Some(true) {
-            return;
-        }
-        spawn_local(async move {
-            if let Ok(src) = self.client().icon(icon_id).await {
-                self.icons.try_update(|m| {
-                    m.insert(icon_id, src);
-                });
-            }
-        });
     }
 
     fn view_title(self, view: View) -> String {
@@ -567,9 +635,10 @@ fn store() -> Store {
 // -----------------------------------------------------------------------------
 
 #[component]
-fn Reader(session: Session, on_logout: RwSignal<Option<Session>>) -> impl IntoView {
-    let store = Store::new(session, on_logout);
+fn Reader(session: Session, signed_in: RwSignal<Option<Session>>) -> impl IntoView {
+    let store = Store::new(session, signed_in);
     provide_context(store);
+    provide_context(Icons::new(store.client));
 
     store.load_sidebar();
     Effect::new(move |_| {
@@ -659,7 +728,7 @@ fn TopBar() -> impl IntoView {
 #[component]
 fn Sidebar() -> impl IntoView {
     let store = store();
-    let theme = use_context::<RwSignal<Theme>>().unwrap_or_else(|| RwSignal::new(Theme::System));
+    let theme = expect_context::<RwSignal<Theme>>();
     let expanded = RwSignal::new(HashSet::<i64>::new());
 
     let groups = move || {
@@ -810,15 +879,15 @@ fn CategoryItem(
 
 #[component]
 fn FeedIcon(icon_id: Option<i64>, name: String) -> impl IntoView {
-    let store = store();
+    let icons = expect_context::<Icons>();
     if let Some(id) = icon_id {
-        store.request_icon(id);
+        icons.request(id);
     }
     let letter: String = name
         .chars()
         .find(|c| c.is_alphanumeric())
         .map_or_else(|| "•".to_owned(), |c| c.to_uppercase().collect());
-    move || match icon_id.and_then(|id| store.icons.with(|m| m.get(&id).cloned())) {
+    move || match icon_id.and_then(|id| icons.src(id)) {
         Some(data) => view! { <img class="favicon" src=data alt="" /> }.into_any(),
         None => view! { <span class="favicon letter">{letter.clone()}</span> }.into_any(),
     }
@@ -841,10 +910,6 @@ fn EntryList() -> impl IntoView {
 
     let empty = move || {
         !store.loading.get() && store.error.with(Option::is_none) && store.rows.with(Vec::is_empty)
-    };
-    let has_more = move || {
-        let loaded = store.rows.with(Vec::len);
-        i64::try_from(loaded).is_ok_and(|n| n < store.total.get())
     };
 
     view! {
@@ -876,20 +941,20 @@ fn EntryList() -> impl IntoView {
         </Show>
         <div class="sentinel" node_ref=store.sentinel></div>
         <div class="list-footer">
-            <Show
-                when=move || store.loading.get()
-                fallback=move || {
+            {move || {
+                if store.loading.get() {
+                    view! { <div class="spinner" aria-label="Loading"></div> }.into_any()
+                } else if store.has_more.get() {
                     view! {
-                        <Show when=has_more>
-                            <button class="ghost" on:click=move |_| store.load_more()>
-                                "Load more"
-                            </button>
-                        </Show>
+                        <button class="ghost" on:click=move |_| store.load_more()>
+                            "Load more"
+                        </button>
                     }
+                        .into_any()
+                } else {
+                    ().into_any()
                 }
-            >
-                <div class="spinner" aria-label="Loading"></div>
-            </Show>
+            }}
         </div>
     }
 }
@@ -949,5 +1014,43 @@ fn EntryRow(row: Row, now: RwSignal<i64>) -> impl IntoView {
                 {move || if unread.get() { icon(ICON_CHECK).into_any() } else { icon(ICON_DOT).into_any() }}
             </button>
         </li>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(ids: &[i64]) -> Vec<Row> {
+        ids.iter()
+            .map(|&id| Row {
+                id,
+                title: String::new(),
+                url: String::new(),
+                feed_id: 1,
+                feed_title: String::new(),
+                icon_id: None,
+                published: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn next_offset_skips_rows_that_left_the_server_list() {
+        let rows = rows(&[1, 2, 3, 4]);
+        let unread = HashSet::from([3, 4]);
+        let starred = HashSet::from([1]);
+        // Unread list: 1 and 2 were read since, the server only has 3 and 4.
+        assert_eq!(next_offset(&rows, View::All, true, &unread, &starred), 2);
+        // Everything list: reading changes nothing.
+        assert_eq!(
+            next_offset(&rows, View::Feed(1), false, &unread, &starred),
+            4
+        );
+        // Read later: only 1 is still starred, whatever the unread toggle.
+        assert_eq!(
+            next_offset(&rows, View::Starred, true, &unread, &starred),
+            1
+        );
     }
 }

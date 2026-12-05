@@ -24,6 +24,17 @@ pub enum Auth {
     Basic(String),
 }
 
+impl Auth {
+    /// Encodes `user:password` for HTTP Basic auth with the browser's `btoa`.
+    /// Returns `None` for characters `btoa` cannot encode.
+    pub fn basic(user: &str, password: &str) -> Option<Self> {
+        web_sys::window()?
+            .btoa(&format!("{user}:{password}"))
+            .ok()
+            .map(Self::Basic)
+    }
+}
+
 /// What went wrong talking to Miniflux.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiError {
@@ -84,13 +95,18 @@ pub struct IconRef {
     pub icon_id: i64,
 }
 
+/// Miniflux reports a feed without an icon as `icon_id: 0`: treat it as none.
+fn icon_ref<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<IconRef>, D::Error> {
+    Ok(Option::<IconRef>::deserialize(d)?.filter(|i| i.icon_id > 0))
+}
+
 /// `GET /v1/feeds`
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Feed {
     pub id: i64,
     pub title: String,
     pub category: Category,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "icon_ref")]
     pub icon: Option<IconRef>,
 }
 
@@ -99,8 +115,17 @@ pub struct Feed {
 pub struct EntryFeed {
     pub id: i64,
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "icon_ref")]
     pub icon: Option<IconRef>,
+}
+
+/// Read state of an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Unread,
+    Read,
+    Removed,
 }
 
 /// One article.
@@ -110,7 +135,7 @@ pub struct Entry {
     pub title: String,
     pub url: String,
     pub published_at: String,
-    pub status: String,
+    pub status: Status,
     pub starred: bool,
     pub feed: EntryFeed,
 }
@@ -340,6 +365,7 @@ mod tests {
             "icon":{"feed_id":7,"icon_id":3}}}]}"#;
         let page: EntryPage = serde_json::from_str(json).unwrap();
         assert_eq!(page.total, 1);
+        assert_eq!(page.entries[0].status, Status::Unread);
         assert_eq!(page.entries[0].feed.icon, Some(IconRef { icon_id: 3 }));
     }
 
@@ -358,5 +384,13 @@ mod tests {
         .unwrap();
         assert_eq!(feed.icon, None);
         assert_eq!(feed.category.id, 2);
+    }
+
+    #[test]
+    fn icon_id_zero_means_no_icon() {
+        let feed: EntryFeed =
+            serde_json::from_str(r#"{"id":1,"title":"F","icon":{"feed_id":1,"icon_id":0}}"#)
+                .unwrap();
+        assert_eq!(feed.icon, None);
     }
 }

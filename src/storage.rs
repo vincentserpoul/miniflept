@@ -111,12 +111,3 @@ impl Theme {
         }
     }
 }
-
-/// Encodes `user:password` for HTTP Basic auth with the browser's `btoa`.
-/// Returns `None` for characters `btoa` cannot encode.
-pub fn basic_auth(user: &str, password: &str) -> Option<Auth> {
-    web_sys::window()?
-        .btoa(&format!("{user}:{password}"))
-        .ok()
-        .map(Auth::Basic)
-}

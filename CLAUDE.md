@@ -11,7 +11,7 @@ miniflept is a lean, Feedly-style, title-only Miniflux frontend: a Leptos (CSR) 
 Single crate at the repo root (also the workspace root, so `[workspace.lints]` apply):
 
 - `src/main.rs`: mounts the app and registers the service worker
-- `src/app.rs`: all components. `Store` is a `Copy` bundle of signals, provided as context, that owns the reader state and the API side effects
+- `src/app.rs`: all components. `Store` is a `Copy` bundle of signals, provided as context, that owns the reader state and the API side effects (via `Store::api`, which also survives the reader being torn down). `Icons` is the separate favicon cache
 - `src/api.rs`: Miniflux v1 client (gloo-net). Calls the same-origin `/v1/*`, never an absolute URL
 - `src/storage.rs`: `localStorage` session and theme
 - `src/time.rs`: integer-only RFC 3339 parsing and relative age (floats are denied by lints)

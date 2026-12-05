@@ -27,4 +27,3 @@ Thumbs.db
 *.profraw
 
 # Pre-built CI tool binaries
-.bin/
