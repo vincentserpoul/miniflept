@@ -134,6 +134,15 @@ pub struct Entry {
     pub id: i64,
     pub title: String,
     pub url: String,
+    /// Discussion page (Hacker News, Lobsters…); empty when the feed has none.
+    #[serde(default)]
+    pub comments_url: String,
+    /// Empty when the feed names no author.
+    #[serde(default)]
+    pub author: String,
+    /// Estimated minutes; 0 when Miniflux does not compute it.
+    #[serde(default)]
+    pub reading_time: i64,
     pub published_at: String,
     pub status: Status,
     pub starred: bool,
@@ -182,6 +191,26 @@ pub fn entries_path(view: View, unread_only: bool, offset: usize) -> String {
     format!(
         "{base}?{status}{starred}&order=published_at&direction=desc&limit={PAGE_SIZE}&offset={offset}"
     )
+}
+
+/// Path marking everything in `view` read; "Read later" has no such endpoint.
+pub fn mark_all_read_path(view: View, user_id: i64) -> Option<String> {
+    match view {
+        View::All => Some(format!("/v1/users/{user_id}/mark-all-as-read")),
+        View::Category(id) => Some(format!("/v1/categories/{id}/mark-all-as-read")),
+        View::Feed(id) => Some(format!("/v1/feeds/{id}/mark-all-as-read")),
+        View::Starred => None,
+    }
+}
+
+/// Path asking Miniflux to fetch the feeds of `view`; none for "Read later".
+pub fn refresh_path(view: View) -> Option<String> {
+    match view {
+        View::All => Some("/v1/feeds/refresh".to_owned()),
+        View::Category(id) => Some(format!("/v1/categories/{id}/refresh")),
+        View::Feed(id) => Some(format!("/v1/feeds/{id}/refresh")),
+        View::Starred => None,
+    }
 }
 
 /// Turns the `data` field of a Miniflux icon into a usable `src`.
@@ -302,15 +331,23 @@ impl Client {
         self.put(&format!("/v1/entries/{id}/bookmark"), None).await
     }
 
-    /// Marks everything in `view` as read. "Read later" has no such endpoint.
+    /// Marks everything in `view` as read.
     pub async fn mark_all_read(&self, view: View, user_id: i64) -> Result<(), ApiError> {
-        let path = match view {
-            View::All => format!("/v1/users/{user_id}/mark-all-as-read"),
-            View::Category(id) => format!("/v1/categories/{id}/mark-all-as-read"),
-            View::Feed(id) => format!("/v1/feeds/{id}/mark-all-as-read"),
-            View::Starred => return Ok(()),
-        };
-        self.put(&path, None).await
+        self.put_view(mark_all_read_path(view, user_id)).await
+    }
+
+    /// Makes Miniflux fetch the feeds of `view` now. A single feed is fetched
+    /// before the call returns; all feeds or a category are only queued.
+    pub async fn refresh(&self, view: View) -> Result<(), ApiError> {
+        self.put_view(refresh_path(view)).await
+    }
+
+    /// `PUT`s a per-view action; no path ("Read later") means nothing to do.
+    async fn put_view(&self, path: Option<String>) -> Result<(), ApiError> {
+        match path {
+            Some(path) => self.put(&path, None).await,
+            None => Ok(()),
+        }
     }
 }
 
@@ -343,6 +380,36 @@ mod tests {
     }
 
     #[test]
+    fn mark_all_read_path_per_view() {
+        assert_eq!(
+            mark_all_read_path(View::All, 5).as_deref(),
+            Some("/v1/users/5/mark-all-as-read")
+        );
+        assert_eq!(
+            mark_all_read_path(View::Feed(7), 5).as_deref(),
+            Some("/v1/feeds/7/mark-all-as-read")
+        );
+        assert_eq!(mark_all_read_path(View::Starred, 5), None);
+    }
+
+    #[test]
+    fn refresh_path_per_view() {
+        assert_eq!(
+            refresh_path(View::All).as_deref(),
+            Some("/v1/feeds/refresh")
+        );
+        assert_eq!(
+            refresh_path(View::Category(3)).as_deref(),
+            Some("/v1/categories/3/refresh")
+        );
+        assert_eq!(
+            refresh_path(View::Feed(7)).as_deref(),
+            Some("/v1/feeds/7/refresh")
+        );
+        assert_eq!(refresh_path(View::Starred), None);
+    }
+
+    #[test]
     fn icon_src_adds_data_scheme() {
         assert_eq!(
             icon_src("image/png;base64,AAA"),
@@ -367,6 +434,8 @@ mod tests {
         assert_eq!(page.total, 1);
         assert_eq!(page.entries[0].status, Status::Unread);
         assert_eq!(page.entries[0].feed.icon, Some(IconRef { icon_id: 3 }));
+        assert_eq!(page.entries[0].comments_url, "");
+        assert_eq!(page.entries[0].reading_time, 1);
     }
 
     #[test]
