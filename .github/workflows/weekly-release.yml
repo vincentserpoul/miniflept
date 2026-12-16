@@ -48,8 +48,9 @@ jobs:
       - name: Update Cargo.lock
         id: update
         env:
-          # Same one-week cooldown as dependabot.yml
-          CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE: 7 days
+          # Skip versions younger than this, so a compromised or yanked one is
+          # usually caught first. Shorter than the 7 days in dependabot.yml.
+          CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE: 3 days
         run: |
           cargo update
           VERSION=$(sed -nE 's/^version = "([^"]+)"$/\1/p' Cargo.toml | head -1)
