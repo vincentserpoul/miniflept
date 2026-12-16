@@ -172,6 +172,10 @@ struct Icon {
 /// Builds the request path listing a page of entries for `view`.
 ///
 /// "Read later" ignores `unread_only`: a saved article stays listed once read.
+///
+/// Newest arrival first (`order=id`), not newest publication: Hacker News dates
+/// a story by its submission, so one reaching the front page hours later would
+/// land far down the list, below entries already seen.
 pub fn entries_path(view: View, unread_only: bool, offset: usize) -> String {
     let base = match view {
         View::All | View::Starred => "/v1/entries".to_owned(),
@@ -188,9 +192,7 @@ pub fn entries_path(view: View, unread_only: bool, offset: usize) -> String {
     } else {
         ""
     };
-    format!(
-        "{base}?{status}{starred}&order=published_at&direction=desc&limit={PAGE_SIZE}&offset={offset}"
-    )
+    format!("{base}?{status}{starred}&order=id&direction=desc&limit={PAGE_SIZE}&offset={offset}")
 }
 
 /// Path marking everything in `view` read; "Read later" has no such endpoint.
@@ -359,15 +361,15 @@ mod tests {
     fn entries_path_per_view() {
         assert_eq!(
             entries_path(View::All, true, 0),
-            "/v1/entries?status=unread&order=published_at&direction=desc&limit=50&offset=0"
+            "/v1/entries?status=unread&order=id&direction=desc&limit=50&offset=0"
         );
         assert_eq!(
             entries_path(View::Feed(7), false, 50),
-            "/v1/feeds/7/entries?status=unread&status=read&order=published_at&direction=desc&limit=50&offset=50"
+            "/v1/feeds/7/entries?status=unread&status=read&order=id&direction=desc&limit=50&offset=50"
         );
         assert_eq!(
             entries_path(View::Category(3), true, 0),
-            "/v1/categories/3/entries?status=unread&order=published_at&direction=desc&limit=50&offset=0"
+            "/v1/categories/3/entries?status=unread&order=id&direction=desc&limit=50&offset=0"
         );
     }
 
@@ -375,7 +377,7 @@ mod tests {
     fn starred_ignores_unread_only() {
         assert_eq!(
             entries_path(View::Starred, true, 0),
-            "/v1/entries?status=unread&status=read&starred=true&order=published_at&direction=desc&limit=50&offset=0"
+            "/v1/entries?status=unread&status=read&starred=true&order=id&direction=desc&limit=50&offset=0"
         );
     }
 
