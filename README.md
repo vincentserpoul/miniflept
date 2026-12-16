@@ -97,3 +97,6 @@ git push origin main v0.2.0
 The tag triggers `.github/workflows/release.yml`, which publishes a multi-arch
 (amd64/arm64) image to `ghcr.io/vincentserpoul/miniflept` with tags `0.2.0`,
 `0.2` and `latest`, and attaches the static build as `miniflept-web.tar.gz`.
+
+Every Monday `.github/workflows/weekly-release.yml` updates `Cargo.lock`, checks
+the result and, if anything changed, tags a patch release the same way.
