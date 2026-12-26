@@ -39,7 +39,7 @@ RUN trunk build --release --locked \
     && chmod -R a+rX dist && chmod 0644 docker/sws.toml
 
 # ---- Runtime: static-web-server (scratch image, static files only) ---------
-FROM ghcr.io/static-web-server/static-web-server:2.44.3
+FROM ghcr.io/static-web-server/static-web-server:2.44.4
 
 COPY --from=build /app/docker/sws.toml /etc/sws.toml
 COPY --from=build /app/dist /srv
