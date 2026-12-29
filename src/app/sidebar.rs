@@ -30,7 +30,13 @@ pub fn Sidebar() -> impl IntoView {
         <nav class="sidebar" aria-label="Feeds">
             <div class="brand">
                 <img src="icons/icon.svg" alt="" width="24" height="24" />
-                <span>"miniflept"</span>
+                <div>
+                    <div>"miniflept"</div>
+                    <div class="versions">
+                        {concat!("v", env!("CARGO_PKG_VERSION"))}
+                        {move || store.server_version.get().map(|v| format!(" · miniflux {v}"))}
+                    </div>
+                </div>
             </div>
             <div class="nav-scroll">
                 <NavItem view=View::All label="All".to_owned() glyph=ICON_INBOX />

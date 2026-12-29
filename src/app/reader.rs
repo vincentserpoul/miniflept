@@ -17,6 +17,7 @@ pub fn Reader(session: Session, signed_in: RwSignal<Option<Session>>) -> impl In
     provide_context(Favicons::new(store.client));
 
     store.load_sidebar();
+    store.load_server_version();
     // Shift+A marks the displayed list read, as in Feedly.
     let shortcut = window_event_listener(ev::keydown, move |ev| {
         let plain_shift = ev.shift_key() && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key();

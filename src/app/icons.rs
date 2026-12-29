@@ -1,6 +1,6 @@
 //! Inline SVG icons (stroked with `currentColor`) and the feed favicon cache.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use leptos::prelude::*;
 
@@ -31,52 +31,52 @@ pub fn icon(d: &'static str) -> impl IntoView {
     }
 }
 
-/// Feed icons as `data:` URLs, each fetched once and shared by every view.
+/// A feed icon as a `data:` URL, once loaded.
+type IconSrc = ArcRwSignal<Option<String>>;
+
+/// Feed icons, each fetched once and shared by every view. One signal per
+/// icon, so a loaded icon only updates the places showing it. They are
+/// reference-counted to outlive the row that first asked for them.
 #[derive(Clone, Copy)]
 pub struct Favicons {
     client: StoredValue<Client>,
-    loaded: RwSignal<HashMap<i64, String>>,
-    requested: StoredValue<HashSet<i64>>,
+    icons: StoredValue<HashMap<i64, IconSrc>>,
 }
 
 impl Favicons {
     pub fn new(client: StoredValue<Client>) -> Self {
         Self {
             client,
-            loaded: RwSignal::new(HashMap::new()),
-            requested: StoredValue::new(HashSet::new()),
+            icons: StoredValue::new(HashMap::new()),
         }
     }
 
-    /// Fetches an icon unless already requested; `src` returns it once loaded.
-    pub fn request(self, id: i64) {
-        if self.requested.try_update_value(|r| r.insert(id)) == Some(true) {
-            spawn_api(
-                self.client,
-                async move |c| c.icon(id).await,
-                move |src| {
-                    self.loaded.update(|m| {
-                        m.insert(id, src);
-                    });
-                },
-                // A missing icon just shows the feed's initial.
-                drop,
-            );
+    /// The signal of an icon, fetching it the first time it is asked for.
+    pub fn get(self, id: i64) -> IconSrc {
+        if let Some(src) = self.icons.with_value(|m| m.get(&id).cloned()) {
+            return src;
         }
-    }
-
-    pub fn src(self, id: i64) -> Option<String> {
-        self.loaded.with(|m| m.get(&id).cloned())
+        let src = IconSrc::new(None);
+        self.icons.update_value(|m| {
+            m.insert(id, src.clone());
+        });
+        let loaded = src.clone();
+        spawn_api(
+            self.client,
+            async move |c| c.icon(id).await,
+            move |data| loaded.set(Some(data)),
+            // A missing icon just shows the feed's initial.
+            drop,
+        );
+        src
     }
 }
 
 #[component]
 pub fn FeedIcon(icon_id: Option<i64>, name: String) -> impl IntoView {
     let icons = expect_context::<Favicons>();
-    if let Some(id) = icon_id {
-        icons.request(id);
-    }
-    move || match icon_id.and_then(|id| icons.src(id)) {
+    let src = icon_id.map(|id| icons.get(id));
+    move || match src.as_ref().and_then(Get::get) {
         Some(data) => view! { <img class="favicon" src=data alt="" /> }.into_any(),
         None => view! { <span class="favicon letter">{initial(&name)}</span> }.into_any(),
     }

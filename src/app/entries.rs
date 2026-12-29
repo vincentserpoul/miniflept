@@ -26,6 +26,8 @@ pub fn EntryList() -> impl IntoView {
         !store.loading.get() && store.error.with(Option::is_none) && store.rows.with(Vec::is_empty)
     };
 
+    let next = Memo::new(move |_| store.next_section());
+
     view! {
         <SourceStrip />
         {move || {
@@ -69,6 +71,19 @@ pub fn EntryList() -> impl IntoView {
                 } else {
                     ().into_any()
                 }
+            }}
+            {move || {
+                next.get()
+                    .filter(|_| !store.loading.get())
+                    .map(|view| {
+                        view! {
+                            <button class="ghost next" on:click=move |_| store.select(view)>
+                                "Next: "
+                                {move || store.view_title(view)}
+                                {move || store.unread_count(view).map(|n| format!(" ({n})"))}
+                            </button>
+                        }
+                    })
             }}
         </div>
     }

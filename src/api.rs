@@ -82,6 +82,12 @@ pub struct Me {
     pub id: i64,
 }
 
+/// `GET /v1/version`
+#[derive(Clone, Debug, Deserialize)]
+struct Version {
+    version: String,
+}
+
 /// `GET /v1/categories`
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Category {
@@ -295,6 +301,12 @@ impl Client {
 
     pub async fn me(&self) -> Result<Me, ApiError> {
         self.get("/v1/me").await
+    }
+
+    /// Version of the Miniflux server.
+    pub async fn version(&self) -> Result<String, ApiError> {
+        let version: Version = self.get("/v1/version").await?;
+        Ok(version.version)
     }
 
     pub async fn categories(&self) -> Result<Vec<Category>, ApiError> {

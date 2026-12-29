@@ -113,6 +113,29 @@ pub fn category_sources(
     sources
 }
 
+/// The first category with unread entries, looking from `current` onwards in
+/// `categories` order and wrapping around.
+pub fn next_unread_category(
+    categories: &[Category],
+    feeds: &[Feed],
+    unreads: &HashMap<i64, i64>,
+    current: i64,
+) -> Option<i64> {
+    let start = categories.iter().position(|c| c.id == current)?;
+    let has_unread = |id: i64| {
+        feeds
+            .iter()
+            .any(|f| f.category.id == id && unreads.get(&f.id).is_some_and(|n| *n > 0))
+    };
+    categories
+        .iter()
+        .cycle()
+        .skip(start)
+        .take(categories.len())
+        .map(|c| c.id)
+        .find(|id| has_unread(*id))
+}
+
 /// Adds `ids` to `set`, or removes them from it.
 pub fn set_members(set: &mut HashSet<i64>, ids: &[i64], member: bool) {
     for id in ids {
@@ -230,6 +253,22 @@ mod tests {
             .map(|(f, n)| (f.id, n))
             .collect();
         assert_eq!(sources, vec![(2, 5), (1, 2)]);
+    }
+
+    #[test]
+    fn next_unread_category_skips_empty_and_wraps() {
+        let categories = [category(1), category(2), category(3)];
+        let feeds = [feed(10, 1), feed(20, 2), feed(30, 3)];
+        let next = |unreads: &[(i64, i64)], current| {
+            let unreads = unreads.iter().copied().collect();
+            next_unread_category(&categories, &feeds, &unreads, current)
+        };
+        assert_eq!(next(&[(10, 0), (20, 0), (30, 4)], 1), Some(3));
+        assert_eq!(next(&[(10, 2), (30, 0)], 3), Some(1));
+        // A finished feed leads to the rest of its own category first.
+        assert_eq!(next(&[(20, 1), (30, 4)], 2), Some(2));
+        assert_eq!(next(&[], 1), None);
+        assert_eq!(next(&[(10, 2)], 9), None);
     }
 
     #[test]

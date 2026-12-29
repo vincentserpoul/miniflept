@@ -3,12 +3,13 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use futures_util::future::try_join3;
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
-use super::model::{Row, next_offset, set_members, toggle_member};
+use super::model::{Row, next_offset, next_unread_category, set_members, toggle_member};
 use crate::api::{ApiError, Category, Client, Entry, EntryPage, Feed, Status, View};
 use crate::storage::{self, Session};
 
@@ -45,6 +46,8 @@ pub struct Store {
     pub client: StoredValue<Client>,
     user_id: i64,
     signed_in: RwSignal<Option<Session>>,
+    /// Miniflux version, once known.
+    pub server_version: RwSignal<Option<String>>,
     pub categories: RwSignal<Vec<Category>>,
     pub feeds: RwSignal<Vec<Feed>>,
     /// Unread count per feed id.
@@ -79,6 +82,7 @@ impl Store {
             client: StoredValue::new(Client::new(session.auth)),
             user_id: session.user_id,
             signed_in,
+            server_version: RwSignal::new(None),
             categories: RwSignal::new(Vec::new()),
             feeds: RwSignal::new(Vec::new()),
             unreads: RwSignal::new(HashMap::new()),
@@ -127,24 +131,28 @@ impl Store {
 
     // --- Sidebar data --------------------------------------------------------
 
+    /// Fetches the Miniflux version. Purely informative, so errors are ignored
+    /// (old Miniflux releases lack the endpoint).
+    pub fn load_server_version(self) {
+        spawn_api(
+            self.client,
+            async |c| c.version().await,
+            move |v| {
+                self.server_version.try_set(Some(v));
+            },
+            drop,
+        );
+    }
+
     pub fn load_sidebar(self) {
         self.api(
-            async |c| Ok((c.categories().await?, c.feeds().await?, c.counters().await?)),
+            async |c| try_join3(c.categories(), c.feeds(), c.counters()).await,
             move |(mut categories, mut feeds, counters)| {
                 categories.sort_by_key(|c| c.title.to_lowercase());
                 feeds.sort_by_key(|f| f.title.to_lowercase());
                 self.categories.set(categories);
                 self.feeds.set(feeds);
                 self.unreads.set(counters.unreads);
-            },
-        );
-    }
-
-    fn refresh_counters(self) {
-        self.api(
-            async |c| c.counters().await,
-            move |c| {
-                self.unreads.set(c.unreads);
             },
         );
     }
@@ -343,7 +351,8 @@ impl Store {
     }
 
     /// Marks everything in the current view read, after confirmation.
-    /// "Read later" has no such action.
+    /// "Read later" has no such action. A category or feed then gives way to
+    /// the next category with unread entries.
     pub fn mark_all_read(self) {
         let view = self.view.get_untracked();
         if view == View::Starred {
@@ -359,7 +368,18 @@ impl Store {
             async move |c| c.mark_all_read(view, self.user_id).await,
             move |()| {
                 self.unread.set(HashSet::new());
-                self.refresh_counters();
+                self.api(
+                    async |c| c.counters().await,
+                    move |c| {
+                        self.unreads.set(c.unreads);
+                        // Unless the user moved on in the meantime.
+                        if self.view.get_untracked() == view
+                            && let Some(next) = self.next_section()
+                        {
+                            self.select(next);
+                        }
+                    },
+                );
             },
         );
     }
@@ -393,7 +413,8 @@ impl Store {
         if let Ok(nodes) = list.query_selector_all(".entry.unread") {
             let passed: Vec<i64> = (0..nodes.length())
                 .filter_map(|i| nodes.item(i)?.dyn_into::<web_sys::Element>().ok())
-                .filter(|el| el.get_bounding_client_rect().bottom() <= bounds.top())
+                // Rows are in document order: stop at the first one still visible.
+                .take_while(|el| el.get_bounding_client_rect().bottom() <= bounds.top())
                 .filter_map(|el| el.get_attribute("data-id")?.parse().ok())
                 .filter(|id| !self.keep_unread.with_value(|k| k.contains(id)))
                 .collect();
@@ -418,6 +439,29 @@ impl Store {
         } else {
             self.view.set(view);
         }
+    }
+
+    /// Where to go once the current category or feed has nothing unread left:
+    /// the next category that does. `None` while there is something to read,
+    /// or nowhere to go.
+    pub fn next_section(self) -> Option<View> {
+        let view = self.view.get();
+        if self.unread_count(view) != Some(0) {
+            return None;
+        }
+        self.feeds
+            .with(|feeds| {
+                let current = match view {
+                    View::Category(id) => id,
+                    View::Feed(id) => feeds.iter().find(|f| f.id == id)?.category.id,
+                    View::All | View::Starred => return None,
+                };
+                self.categories.with(|cats| {
+                    self.unreads
+                        .with(|u| next_unread_category(cats, feeds, u, current))
+                })
+            })
+            .map(View::Category)
     }
 
     pub fn view_title(self, view: View) -> String {

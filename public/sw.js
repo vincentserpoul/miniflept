@@ -5,6 +5,23 @@ const CACHE = "miniflept-v2";
 const ROOT = new URL("./", self.location).href;
 const SHELL = [ROOT, "manifest.webmanifest", "icons/icon.svg"];
 
+// Trunk's content-hashed file names, e.g. miniflept-0123456789abcdef_bg.wasm.
+const HASHED = /[^/"'\s]+-[0-9a-f]{16}(?:_bg)?\.(?:js|wasm|css)/g;
+
+// Stores a freshly fetched page and drops the hashed assets of older releases,
+// i.e. those it does not mention.
+async function updateShell(response) {
+  const cache = await caches.open(CACHE);
+  const html = await response.clone().text();
+  await cache.put(ROOT, response);
+  const current = new Set(html.match(HASHED));
+  if (current.size === 0) return; // Not the app page: leave the assets alone.
+  for (const request of await cache.keys()) {
+    const [name] = request.url.match(HASHED) || [];
+    if (name && !current.has(name)) await cache.delete(request);
+  }
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
@@ -32,8 +49,7 @@ self.addEventListener("fetch", (event) => {
       fetch(request)
         .then((response) => {
           if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE).then((cache) => cache.put(ROOT, copy));
+            event.waitUntil(updateShell(response.clone()));
           }
           return response;
         })

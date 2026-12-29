@@ -6,6 +6,8 @@ title-only reader: click a title and the article opens in a new tab.
 
 - Sidebar with categories, feeds and unread counts, plus **All** and **Read later**
 - **Unread / All** toggle, **mark all as read**
+- When a category is finished, one click leads to the next one with unread
+  entries (automatic after **mark all as read**)
 - Latest arrivals first, whatever their publication date
 - Opening an article marks it read, and so does scrolling past it
 - Star an entry to keep it in **Read later**
