@@ -63,7 +63,7 @@ jobs:
 
       - name: Install cargo-deny
         if: steps.update.outputs.changed == 'true'
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-deny
 
@@ -89,7 +89,7 @@ jobs:
 
       - name: Install trunk
         if: steps.update.outputs.changed == 'true'
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: trunk
 
@@ -129,7 +129,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Install just
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: just
 
